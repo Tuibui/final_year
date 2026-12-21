@@ -4,14 +4,20 @@ namespace LightCurtainMonitor;
 
 public sealed class AxisOptions
 {
+    /// <summary>Device label shown in the GUI, e.g. GL-R or GL-V.</summary>
+    public string Name { get; set; } = "GL-R";
+    /// <summary>GC-Link port A/B for GL-R, IO-Link for the GL-V ESP8266 master.</summary>
     public string Port { get; set; } = "A";
     public string Topic { get; set; } = "/gl_r/status";
     public int BeamCount { get; set; } = 52;
     public bool Reverse { get; set; }
+    /// <summary>Show the measured OSSD state (GL-V publishes it; GL-R Modbus does not).</summary>
+    public bool ShowOssd { get; set; }
 
     public void Validate()
     {
-        if (Port is not ("A" or "B")) throw new ArgumentException("GC-Link port must be A or B.");
+        if (Port is not ("A" or "B" or "IO-Link")) throw new ArgumentException("Port must be A, B or IO-Link.");
+        if (string.IsNullOrWhiteSpace(Name) || Name.Length > 16) throw new ArgumentException("Axis name must be 1-16 characters.");
         if (!Topic.StartsWith('/') || Topic.Any(char.IsWhiteSpace))
             throw new ArgumentException("Each axis needs an absolute ROS topic without spaces.");
         if (BeamCount is < 1 or > 240)
@@ -29,8 +35,18 @@ public sealed class MonitorOptions
 {
     public string Endpoint { get; set; } = "ws://172.20.10.3:9090";
     public int StaleAfterMs { get; set; } = 1000;
+    /// <summary>Shelf cells: rows along X (GL-R), columns along Y (GL-V). Must match shelf_mapper.</summary>
+    public int Rows { get; set; } = 5;
+    public int Cols { get; set; } = 4;
+    /// <summary>ShelfHands topic from the shelf_mapper node; empty disables the cell overlay.</summary>
+    public string HandsTopic { get; set; } = "/shelf/hands";
+    public string LatencyTopic { get; set; } = "/latency/stats";
+    public string PickStatusTopic { get; set; } = "/shelf/pick_status";
+    public string PickListTopic { get; set; } = "/shelf/pick_list";
+    public string LatencyResetTopic { get; set; } = "/latency/reset";
     public AxisOptions X { get; set; } = new() { Reverse = true };
-    public AxisOptions Y { get; set; } = new() { Port = "B", Topic = "/gl_r_y/status" };
+    public AxisOptions Y { get; set; } = new()
+        { Name = "GL-V", Port = "IO-Link", Topic = "/gl_v/status", BeamCount = 40, ShowOssd = true };
     public bool Demo { get; set; }
     public bool DemoBoth { get; set; }
 
@@ -40,6 +56,11 @@ public sealed class MonitorOptions
         X.Validate();
         Y.Validate();
         if (X.Topic == Y.Topic) throw new ArgumentException("X and Y must use different topics.");
+        if (HandsTopic.Length > 0 && (!HandsTopic.StartsWith('/') || HandsTopic.Any(char.IsWhiteSpace)
+            || HandsTopic == X.Topic || HandsTopic == Y.Topic))
+            throw new ArgumentException("handsTopic must be empty or a separate absolute ROS topic.");
+        if (Rows is < 1 or > 20 || Cols is < 1 or > 20)
+            throw new ArgumentException("Rows and cols must be 1-20.");
         if (StaleAfterMs is < 100 or > 60000)
             throw new ArgumentException("Invalid stale timeout.");
     }

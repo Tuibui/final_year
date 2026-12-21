@@ -5,7 +5,7 @@ namespace LightCurtainMonitor;
 
 public sealed record BeamReading(bool Blocked, int Health);
 
-public sealed record AxisFrame(BeamReading[] Beams, long SourceNanoseconds, double ReceivedAt);
+public sealed record AxisFrame(BeamReading[] Beams, long SourceNanoseconds, double ReceivedAt, bool Ossd = false);
 
 public enum AxisHealth { Disconnected, Live, Stale, Fault }
 
@@ -14,6 +14,8 @@ public sealed record AxisView(AxisOptions Options, AxisHealth Health, AxisFrame?
 {
     public bool Live => Health == AxisHealth.Live;
     public int Blocked => Live ? Frame!.Beams.Count(beam => beam.Blocked) : 0;
+    /// <summary>Measured OSSD state, or null when unavailable or not provided by this device.</summary>
+    public bool? Ossd => Live && Options.ShowOssd ? Frame!.Ossd : null;
     public bool? BeamState(int rawIndex)
     {
         if (rawIndex < 0 || rawIndex >= Options.BeamCount)
@@ -38,7 +40,91 @@ public sealed record AxisView(AxisOptions Options, AxisHealth Health, AxisFrame?
 }
 
 public sealed record ShelfSnapshot(AxisView X, AxisView Y, bool BridgeConnected,
-    string BridgeDetail, bool Demo);
+    string BridgeDetail, bool Demo, HandsView? Hands = null, LatencyView? Latency = null, PickView? Pick = null);
+
+public sealed record PickVisitView(string Verdict, bool Final, string[] Options, string Note);
+
+public sealed record PickProgressView(string Cell, int Quantity, int Picked, int PerReach,
+    int NextQuantity, int Reaches, int ReachesDone);
+
+/// <summary>light_curtain/msg/PickStatus from shelf_mapper: pick list check (OK / VERIFY / ERROR).</summary>
+public sealed record PickView(string State, string[] Expected, string[] Done, string[] Wrong, string[] Doubt,
+    PickVisitView[] Visits, string Detail, double ReceivedAt, PickProgressView[]? Progress = null,
+    int SetNumber = 0, bool FinishRequested = false)
+{
+    public static PickView Parse(System.Text.Json.JsonElement msg, double receivedAt)
+    {
+        string[] list(string n) => msg.GetProperty(n).EnumerateArray().Select(v => v.GetString() ?? "").ToArray();
+        var visits = msg.GetProperty("visits").EnumerateArray().Select(v => new PickVisitView(
+            v.GetProperty("verdict").GetString() ?? "", v.GetProperty("final").GetBoolean(),
+            v.GetProperty("options").EnumerateArray().Select(o => o.GetString() ?? "").ToArray(),
+            v.GetProperty("note").GetString() ?? "")).ToArray();
+        var progress = msg.TryGetProperty("progress", out var items) ? items.EnumerateArray().Select(p => new PickProgressView(
+            p.GetProperty("cell").GetString() ?? "", p.GetProperty("quantity").GetInt32(),
+            p.GetProperty("picked").GetInt32(), p.GetProperty("per_reach").GetInt32(),
+            p.GetProperty("next_quantity").GetInt32(), p.GetProperty("reaches").GetInt32(),
+            p.GetProperty("reaches_done").GetInt32())).ToArray() : null;
+        return new(msg.GetProperty("state").GetString() ?? "IDLE", list("expected"), list("done"), list("wrong"),
+            list("doubt"), visits, msg.GetProperty("detail").GetString() ?? "", receivedAt, progress,
+            msg.TryGetProperty("set_number", out var number) ? number.GetInt32() : 0,
+            msg.TryGetProperty("finish_requested", out var finished) && finished.GetBoolean());
+    }
+
+    /// <summary>"R2C3" -> (2, 3); null for anything else.</summary>
+    public static (int Row, int Col)? Cell(string name)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(name, @"^R(\d+)C(\d+)$");
+        return m.Success ? (int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value)) : null;
+    }
+}
+
+/// <summary>light_curtain/msg/LatencyStats from latency_probe: numbers by field name (ms / counts).</summary>
+public sealed record LatencyView(IReadOnlyDictionary<string, double> Values, string CsvPath, string Detail,
+    double ReceivedAt)
+{
+    public double this[string name] => Values.TryGetValue(name, out double v) ? v : 0;
+
+    public static LatencyView Parse(System.Text.Json.JsonElement msg, double receivedAt)
+    {
+        var values = new Dictionary<string, double>();
+        foreach (var p in msg.EnumerateObject())
+            if (p.Value.ValueKind == System.Text.Json.JsonValueKind.Number) values[p.Name] = p.Value.GetDouble();
+        string text(string n) => msg.TryGetProperty(n, out var v) ? v.GetString() ?? "" : "";
+        return new(values, text("csv_path"), text("detail"), receivedAt);
+    }
+}
+
+/// <summary>One shelf cell; row 1 = top, col 1 = left; 0 = unknown.</summary>
+public sealed record HandCell(int HandId, int Row, int Col);
+
+/// <summary>Latest shelf_mapper result. Null in the snapshot when absent or stale.</summary>
+public sealed record HandsView(bool Valid, bool Ambiguous, HandCell[] Hands, HandCell[] Candidates,
+    string Detail, double DelayMs, double ReceivedAt, bool MultipleHands = false)
+{
+    public string Summary()
+    {
+        if (MultipleHands) return "Cells: ERROR — multiple hands";
+        if (!Valid) return "Cells: unavailable";
+        if (Ambiguous) return $"Cells: AMBIGUOUS ({Candidates.Count(c => c.Row > 0 && c.Col > 0)} candidates)";
+        if (Hands.Length == 0) return "Cells: —";
+        return "Cells: " + string.Join(", ", Hands.Select(h => $"R{h.Row}C{h.Col}"));
+    }
+
+    public static HandsView Parse(JsonElement message, double receivedAt)
+    {
+        HandCell[] Cells(string name) => message.GetProperty(name).EnumerateArray().Select(c => new HandCell(
+            c.GetProperty("hand_id").GetInt32(), c.GetProperty("row").GetInt32(), c.GetProperty("col").GetInt32()))
+            .ToArray();
+        var hands = Cells("hands");
+        var candidates = Cells("candidates");
+        if (hands.Concat(candidates).Any(c => c.Row is < 0 or > 50 || c.Col is < 0 or > 50))
+            throw new FormatException("Invalid shelf cell.");
+        return new(message.GetProperty("valid").GetBoolean(), message.GetProperty("ambiguous").GetBoolean(),
+            hands, candidates, message.GetProperty("detail").GetString() ?? "",
+            message.GetProperty("y_minus_x_delay_s").GetDouble() * 1000, receivedAt,
+            message.TryGetProperty("multiple_hands", out var multiple) && multiple.GetBoolean());
+    }
+}
 
 public static class CurtainData
 {
@@ -64,6 +150,7 @@ public static class CurtainData
         long nanos = stamp.GetProperty("nanosec").GetInt64();
         if (seconds < 0 || seconds > int.MaxValue || nanos is < 0 or >= 1_000_000_000)
             throw new FormatException("Invalid ROS timestamp.");
-        return new(readings, checked(seconds * 1_000_000_000 + nanos), receivedAt);
+        bool ossd = message.TryGetProperty("ossd_a", out var ossdA) && ossdA.ValueKind == JsonValueKind.True;
+        return new(readings, checked(seconds * 1_000_000_000 + nanos), receivedAt, ossd);
     }
 }

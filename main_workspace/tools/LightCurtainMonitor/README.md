@@ -1,7 +1,7 @@
 # C# light-curtain shelf debug monitor
 
 Native C# / Avalonia desktop application. White background, flat colors,
-square borders, no gradients. The shelf has a static 5 × 5 outline surrounded
+square borders, no gradients. The shelf has a `rows` × `cols` outline (default 5 rows × 4 columns, from `monitor.json`) surrounded
 by four yellow light-curtain housings:
 
 ```text
@@ -28,8 +28,30 @@ X/Y health, ROSbridge connection status, endpoint, and Reconnect. Headings,
 sidebar panels, raw-value tables, legends, and footer text have been removed.
 Hovering over the diagram shows nearby beam indices and values. Connection
 and axis details are available as tooltips on the small status labels.
-The 5 × 5 shelf lines are visual references only: there is no beam grouping,
-slot mapping, cell highlighting, intersection decision, or inferred hand count.
+The shelf cells (5 rows × 4 columns by default; `rows`/`cols` in `monitor.json` must match `shelf_mapper.yaml`) entered by hands come from the `shelf_mapper` node
+(`handsTopic`, default `/shelf/hands`): confirmed hands are filled red with
+their cell name (`R2C3` = row 2 from the top, column 3 from the left).
+The default mapper allows one hand per pick. If multiple blocked-beam groups
+are detected on either curtain, the toolbar shows `Cells: ERROR — multiple hands`
+and the pick status shows `ERROR` until both curtains clear. A violation during
+an active pick list is also recorded in the pick history. In the optional
+two-hand mode, unresolved candidate cells are dashed amber with `?`.
+The toolbar shows `Cells: ...`; its tooltip shows the mapper detail
+and the measured GL-V minus GL-R delay. `Cells: no mapper` means no recent
+message. Set `"handsTopic": ""` to disable the overlay.
+
+### Pick sets
+
+Select **Set 01** through **Set 10** and click **Start**. The green cells
+show the quantity to take in the next reach, plus the planned piece and
+reach progress. Green turns off after all required reaches for that cell.
+Reaching again into a completed cell is marked **EXTRA** in red.
+**Finish** checks for missing reaches; incomplete cells remain green so
+the operator can finish them. The status is **OK** only when the full set
+is complete. Select **Manual** to enter a custom one-reach-per-cell list.
+Each random set has two or three multi-piece cells; the remaining cells
+require one piece. The red alert clears about one second after the incorrect
+reach ends or a shortage is reported. Error events stay in the set history.
 
 The GUI is read only. It subscribes to ROSbridge and does not open Modbus,
 change GC-1000 configuration, publish decisions, or connect to the camera.
@@ -121,16 +143,18 @@ The Jetson must have a working wired route to GC-1000 `192.168.0.10:502`.
 
 ## Axis sources and health
 
-| Axis | Diagram | GC-Link port | Default ROS topic |
-| --- | --- | --- | --- |
-| X | Left TX / right RX | A | `/gl_r/status` |
-| Y | Top TX / bottom RX | B | `/gl_r_y/status` |
+| Axis | Diagram | Device / port | Beams | Default ROS topic |
+| --- | --- | --- | --- | --- |
+| X | Left TX / right RX | GL-R, GC-Link port A | 52 | `/gl_r/status` |
+| Y | Top TX / bottom RX | GL-V, ESP8266 IO-Link | 40 | `/gl_v/status` |
 
-Port A = X and Port B = Y are configurable assumptions. The GUI cannot infer
-physical orientation from wiring. The current driver polls Port A only; a
-future Port B publisher must provide the second topic and correct per-port
-health. Y initially shows **DISCONNECTED / No axis data**. An absent topic
-is not proof of the physical GC-Link port state.
+X = GL-R and Y = GL-V are configurable assumptions (`name`, `port`, `topic`,
+`beamCount`, `reverse`, `showOssd` per axis in `monitor.json`; `port` is `A`,
+`B` or `IO-Link`). The GUI cannot infer physical orientation from wiring.
+Y beam 01 is the GL-V cable end; set `"reverse": true` for Y if it is mounted
+the other way. The Y status label also shows the GL-V **OSSD ON / OFF**
+monitor bit (`showOssd`); GL-R Modbus data has no OSSD, so X does not show it.
+An absent topic is not proof of the physical device state.
 
 - **LIVE**: all expected beams arrived recently with `HEALTH_OK`.
 - **DISCONNECTED**: ROSbridge is offline, or the axis has not sent a frame.

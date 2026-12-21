@@ -14,8 +14,31 @@ public sealed class MainWindow : Window
     private readonly TextBlock _xStatus = StatusLabel("X: DISCONNECTED");
     private readonly TextBlock _yStatus = StatusLabel("Y: DISCONNECTED");
     private readonly TextBlock _bridge = StatusLabel("ROSbridge: connecting");
+    private readonly TextBlock _cells = StatusLabel("Cells: —");
     private readonly TextBox _endpoint = new() { Watermark = "ws://localhost:9090", MinWidth = 180, FontSize = 12 };
     private readonly Button _connect = new() { Content = "Reconnect", FontSize = 12 };
+    private readonly Button _mode = new() { Content = "Mode: CELLS", FontSize = 12 };
+    private readonly Button _resetLatency = new() { Content = "Reset", FontSize = 12, IsVisible = false };
+    private readonly LatencyPanel _latency = new();
+    private readonly ComboBox _pickSetNumber = new()
+    {
+        ItemsSource = new[] { "Manual" }.Concat(Enumerable.Range(1, 10).Select(i => $"Set {i:00}")).ToArray(),
+        SelectedIndex = 1, MinWidth = 100, FontSize = 12
+    };
+    private readonly TextBox _pickList = new() { Watermark = "R1C1, R1C3, R2C3", MinWidth = 190, FontSize = 12, IsVisible = false };
+    private readonly Button _pickSet = new() { Content = "Start", FontSize = 12 };
+    private readonly Button _pickFinish = new() { Content = "Finish", FontSize = 12 };
+    private readonly Button _pickClear = new() { Content = "Clear", FontSize = 12 };
+    private readonly Border _pickBadge = new() { CornerRadius = new CornerRadius(4), Padding = new Thickness(10, 3) };
+    private readonly TextBlock _pickState = new() { Text = "PICK: —", FontSize = 14, FontWeight = FontWeight.Bold,
+        Foreground = Brushes.White };
+    private readonly TextBlock _pickDetail = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center,
+        TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly Grid _pickBar;
+    private readonly Viewbox _shelfBox, _latencyBox;
+    private ViewMode _viewMode = ViewMode.Cells;
+
+    public enum ViewMode { Cells, Beams, Latency }
     private readonly DispatcherTimer _timer;
     private CancellationTokenSource? _cancellation;
     private Task? _connectionTask;
@@ -33,23 +56,59 @@ public sealed class MainWindow : Window
         MinHeight = 650;
         Background = Brushes.White;
         _endpoint.Text = options.Endpoint;
+        _shelf.Rows = options.Rows;
+        _shelf.Cols = options.Cols;
         _endpoint.IsEnabled = !options.Demo;
         _connect.IsEnabled = !options.Demo;
 
-        var root = new Grid { RowDefinitions = new("Auto,*"), Margin = new Thickness(16, 12) };
-        var toolbar = new Grid { ColumnDefinitions = new("Auto,Auto,Auto,*,Auto"),
+        var root = new Grid { RowDefinitions = new("Auto,Auto,*"), Margin = new Thickness(16, 12) };
+        _pickBadge.Child = _pickState;
+        _pickBar = new Grid { ColumnDefinitions = new("Auto,Auto,Auto,Auto,Auto,Auto,*"), ColumnSpacing = 10,
+            Margin = new Thickness(0, 0, 0, 6) };
+        Control[] pickControls = [_pickSetNumber, _pickList, _pickSet, _pickFinish, _pickClear, _pickBadge, _pickDetail];
+        for (int column = 0; column < pickControls.Length; column++)
+        {
+            Grid.SetColumn(pickControls[column], column);
+            _pickBar.Children.Add(pickControls[column]);
+        }
+        ToolTip.SetTip(_pickBadge, "PICKING: planned reaches remain\nOK: all planned reaches complete\n" +
+            "ERROR: wrong cell, extra reach, multiple hands or shortage at Finish\nVERIFY: cell is uncertain; no quantity credited");
+        ToolTip.SetTip(_pickFinish, "Check the set for missing planned reaches");
+        _pickSetNumber.SelectionChanged += (_, _) => _pickList.IsVisible = _pickSetNumber.SelectedIndex == 0;
+        _pickSet.Click += async (_, _) => await _client.SetPickListAsync(_pickSetNumber.SelectedIndex > 0
+            ? $"SET {_pickSetNumber.SelectedIndex:00}" : _pickList.Text ?? "");
+        _pickFinish.Click += async (_, _) => await _client.SetPickListAsync("FINISH");
+        _pickClear.Click += async (_, _) => { _pickList.Text = ""; await _client.SetPickListAsync(""); };
+        Grid.SetRow(_pickBar, 1);
+        root.Children.Add(_pickBar);
+        var toolbar = new Grid { ColumnDefinitions = new("Auto,Auto,Auto,Auto,*,Auto,Auto,Auto"),
             ColumnSpacing = 16, Margin = new Thickness(0, 0, 0, 8) };
-        Control[] controls = [_xStatus, _yStatus, _bridge, _endpoint, _connect];
+        Control[] controls = [_xStatus, _yStatus, _cells, _bridge, _endpoint, _mode, _resetLatency, _connect];
+        ToolTip.SetTip(_mode, "CELLS: one hand per pick (multiple hands = ERROR)\n" +
+            "BEAMS: raw beams only\nLATENCY: timing of each curtain and GL-V minus GL-R per hand (latency_probe)");
+        ToolTip.SetTip(_resetLatency, "Clear latency statistics and start new CSV files");
+        _mode.Click += (_, _) => SetMode(_viewMode switch
+        {
+            ViewMode.Cells => ViewMode.Beams,
+            ViewMode.Beams => ViewMode.Latency,
+            _ => ViewMode.Cells,
+        });
+        _resetLatency.Click += async (_, _) => { _latency.Clear(); await _client.ResetLatencyAsync(); };
         for (int column = 0; column < controls.Length; column++)
         {
             Grid.SetColumn(controls[column], column);
             toolbar.Children.Add(controls[column]);
         }
         root.Children.Add(toolbar);
-        var display = new Viewbox { Child = _shelf, Stretch = Stretch.Uniform,
+        _shelfBox = new Viewbox { Child = _shelf, Stretch = Stretch.Uniform,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetRow(display, 1);
-        root.Children.Add(display);
+        _latencyBox = new Viewbox { Child = _latency, Stretch = Stretch.Uniform, IsVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var box in new[] { _shelfBox, _latencyBox })
+        {
+            Grid.SetRow(box, 2);
+            root.Children.Add(box);
+        }
         Content = root;
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -99,19 +158,69 @@ public sealed class MainWindow : Window
         finally { if (!_closed) _connect.IsEnabled = true; }
     }
 
+    public void SetMode(ViewMode mode)
+    {
+        _viewMode = mode;
+        _shelf.CellMode = mode == ViewMode.Cells;
+        _shelfBox.IsVisible = mode != ViewMode.Latency;
+        _latencyBox.IsVisible = _resetLatency.IsVisible = mode == ViewMode.Latency;
+        _pickBar.IsVisible = mode == ViewMode.Cells;
+        _mode.Content = $"Mode: {mode.ToString().ToUpperInvariant()}";
+        RenderSnapshot(_client.Snapshot());
+    }
+
     public void RenderSnapshot(ShelfSnapshot state)
     {
         _shelf.Update(state);
+        _latency.Update(state);
         UpdateAxisStatus(_xStatus, "X", state.X);
         UpdateAxisStatus(_yStatus, "Y", state.Y);
+        if (state.Y.Ossd is bool yOssd) _yStatus.Text += yOssd ? " · OSSD ON" : " · OSSD OFF";
+        if (state.X.Ossd is bool xOssd) _xStatus.Text += xOssd ? " · OSSD ON" : " · OSSD OFF";
         _bridge.Text = state.Demo ? "ROSbridge: DEMO" : state.BridgeConnected ? "ROSbridge: connected" : "ROSbridge: disconnected";
         _bridge.Foreground = Brush(state.Demo ? "#92400E" : state.BridgeConnected ? "#16734B" : "#B42318");
         ToolTip.SetTip(_bridge, state.BridgeDetail);
+        _cells.IsVisible = _shelf.CellMode;
+        RenderPick(state.Pick);
+        if (state.Hands is { } hands)
+        {
+            _cells.Text = hands.Summary();
+            _cells.Foreground = Brush(!hands.Valid || hands.MultipleHands ? "#B42318" : hands.Ambiguous ? "#92400E" : "#18212B");
+            ToolTip.SetTip(_cells, $"{hands.Detail}\nGL-V minus GL-R delay: {hands.DelayMs:0} ms");
+        }
+        else
+        {
+            _cells.Text = "Cells: no mapper";
+            _cells.Foreground = Brush("#687481");
+            ToolTip.SetTip(_cells, $"No recent {_options.HandsTopic} message (shelf_mapper not running?)");
+        }
+    }
+
+    private void RenderPick(PickView? pick)
+    {
+        string state = pick?.State ?? "—";
+        _pickState.Text = $"PICK: {state}";
+        _pickBadge.Background = Brush(state switch
+        {
+            "OK" => "#16734B", "PICKING" => "#1D4ED8", "ERROR" => "#B42318",
+            "VERIFY" => "#B45309", _ => "#8C969F",
+        });
+        if (pick is null)
+        {
+            _pickDetail.Text = $"No {_options.PickStatusTopic} (shelf_mapper not running?)";
+            return;
+        }
+        string progress = pick.Progress is { Length: > 0 } quantities
+            ? $"{(pick.SetNumber > 0 ? $"Set {pick.SetNumber:00} · " : "")}{quantities.Sum(p => p.Picked)}/{quantities.Sum(p => p.Quantity)} planned pcs · {quantities.Sum(p => p.ReachesDone)}/{quantities.Sum(p => p.Reaches)} reaches · "
+            : pick.Expected.Length > 0 ? $"{pick.Done.Length}/{pick.Expected.Length} picked · " : "";
+        _pickDetail.Text = progress + pick.Detail;
+        ToolTip.SetTip(_pickDetail, string.Join("\n", pick.Visits.Reverse().Take(12).Select(v =>
+            $"{v.Verdict,-6} {string.Join(" or ", v.Options)}{(v.Final ? "" : " (open)")}: {v.Note}")));
     }
 
     private static void UpdateAxisStatus(TextBlock label, string name, AxisView axis)
     {
-        label.Text = $"{name}: {axis.Health.ToString().ToUpperInvariant()}";
+        label.Text = $"{name} {axis.Options.Name}: {axis.Health.ToString().ToUpperInvariant()}";
         label.Foreground = Brush(axis.Live ? "#16734B" : axis.Health == AxisHealth.Fault ? "#92400E" : "#B42318");
         ToolTip.SetTip(label, axis.Detail);
     }

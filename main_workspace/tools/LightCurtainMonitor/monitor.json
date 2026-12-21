@@ -1,16 +1,23 @@
 {
   "endpoint": "ws://172.20.10.3:9090",
   "staleAfterMs": 1000,
+  "handsTopic": "/shelf/hands",
+  "rows": 5,
+  "cols": 4,
   "x": {
+    "name": "GL-R",
     "port": "A",
     "topic": "/gl_r/status",
     "beamCount": 52,
-    "reverse": true
+    "reverse": true,
+    "showOssd": false
   },
   "y": {
-    "port": "B",
-    "topic": "/gl_r_y/status",
-    "beamCount": 52,
-    "reverse": false
+    "name": "GL-V",
+    "port": "IO-Link",
+    "topic": "/gl_v/status",
+    "beamCount": 40,
+    "reverse": false,
+    "showOssd": true
   }
 }

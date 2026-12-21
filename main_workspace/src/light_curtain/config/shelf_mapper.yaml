@@ -1,0 +1,25 @@
+# Shelf cell mapping: X = GL-R (rows), Y = GL-V (columns). Row 1 = top, col 1 = left,
+# matching LightCurtainMonitor. NON-SAFETY monitoring only.
+shelf_mapper:
+  ros__parameters:
+    x_topic: /gl_r/status
+    y_topic: /gl_v/status
+    rows: 5
+    cols: 4                # changed 2026-12-18: 4 cells across (GL-V), 5 rows (GL-R)
+    x_beams: 52
+    y_beams: 40
+    x_reverse: true        # GL-R beam 52 at the top
+    y_reverse: false       # GL-V beam 1 (cable end) at the left
+    # Cell edges in display-order beam units, top/left = 0. [0.0] = equal split.
+    # Example: rows [0.0, 10.4, 20.8, 31.2, 41.6, 52.0], cols [0.0, 10.0, 20.0, 30.0, 40.0]
+    x_edges: [0.0]
+    y_edges: [0.0]
+    max_hands: 1            # one hand per pick; multiple groups on either axis are an error
+    pair_window_s: 0.25      # X and Y entries of one hand must fall within this time
+    min_separation_s: 0.15   # entry delay spread p10..p90 = -40..+119 ms: closer entries cannot be ordered
+    max_gap: 1               # clear beams allowed inside one hand
+    min_beams: 1
+    initial_y_minus_x_delay_s: 0.057  # measured 2026-12-18: median GL-V minus GL-R at hand entry (34 events); re-learned at run time
+    stale_timeout_s: 1.5
+    min_overlap_beams: 2     # a group covering a cell by >= 2 beams makes that cell possible (pick check)
+    exit_separation_s: 0.2   # crossed hands must leave this far apart to be resolved (GL-V exit spread ~+-60 ms)

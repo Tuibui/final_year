@@ -23,7 +23,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSPresetProfiles
 
-from light_curtain.msg import BeamStatus, CurtainStatus
+from light_curtain.msg import AxisTiming, BeamStatus, CurtainStatus
 
 try:
     from pymodbus.client import ModbusTcpClient            # pymodbus 3.x
@@ -98,6 +98,9 @@ class GcModbusDriver(Node):
         self.pub = self.create_publisher(
             CurtainStatus, 'gl_r/status', QoSPresetProfiles.SENSOR_DATA.value
         )
+
+        self.timing_pub = self.create_publisher(AxisTiming, 'gl_r/timing', 10)
+        self.last_read_t = 0.0
 
         if not _HAVE_PYMODBUS:
             self.get_logger().fatal(
@@ -175,8 +178,18 @@ class GcModbusDriver(Node):
         self.next_connect_t = time.monotonic() + self.reconnect_delay_s
 
     def _tick(self) -> None:
+        t0 = time.monotonic()
         words = self._read_words()
+        t1 = time.monotonic()
         now = self.get_clock().now().to_msg()
+        if words is not None:
+            timing = AxisTiming()
+            timing.header.stamp = now
+            timing.header.frame_id = self.frame_id
+            timing.period_ms = (t1 - self.last_read_t) * 1000.0 if self.last_read_t else 0.0
+            timing.read_ms = (t1 - t0) * 1000.0
+            self.last_read_t = t1
+            self.timing_pub.publish(timing)
         msg = CurtainStatus()
         msg.header.stamp = now
         msg.header.frame_id = self.frame_id
