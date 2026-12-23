@@ -1,0 +1,9 @@
+# Addresses of the real devices.
+keyence_glr_driver:
+  ros__parameters:
+    ip_address: "192.168.0.10"   # the GC-1000, not the Jetson
+    start_address: 1482          # GC-Link port B, where the GL-R is since 2026-12-18 (port A = 970)
+    poll_hz: 50.0                # as tuned in ~/kosen
+keyence_glv_driver:
+  ros__parameters:
+    serial_port: "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A5069RR4-if00-port0"

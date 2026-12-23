@@ -1,0 +1,9 @@
+# Starting values from simulation, except where noted. Tune them with real trials.
+fusion_node:
+  ros__parameters:
+    min_confidence: 0.5
+    match_window_s: 0.25
+    zone_margin: 0.01        # fraction of the image, hand box centre to the cell zone
+    reach_grace_s: 1.5       # wait for late camera results; up to 1.0 s seen on the Jetson
+    timeout_s: 15.0
+    camera_delay_s: 0.0      # besides pipeline age, compared with the GL-R: -0.08 to 0.04 over 18 reaches

@@ -1,0 +1,46 @@
+<!-- The real system. Every node is its own process. Start it with scripts/run.sh. -->
+<launch>
+  <arg name="log_dir" description="Folder for trial and latency logs"/>
+  <arg name="camera" default="true"/>
+  <arg name="camera_config" default="" description="Private YAML with the camera address"/>
+  <arg name="infer_config" default="" description="nvinfer configuration of the hand model"/>
+  <arg name="display" default="false" description="Show the camera window on the Jetson"/>
+  <arg name="latency" default="false" description="Measure the delay between the curtains"/>
+  <arg name="rosbridge" default="false" description="For the pick monitor. Uses Python."/>
+  <arg name="require_camera" default="true" description="Count a reach only if the camera saw the hand there"/>
+
+  <node pkg="light_curtain" exec="gc_modbus_driver" name="keyence_glr_driver" output="screen" respawn="true" respawn_delay="2.0">
+    <param from="$(find-pkg-share light_curtain)/config/curtains.yaml"/>
+    <param from="$(find-pkg-share pick_bringup)/config/jetson.yaml"/>
+  </node>
+  <node pkg="light_curtain" exec="glv_serial_driver" name="keyence_glv_driver" output="screen" respawn="true" respawn_delay="2.0">
+    <param from="$(find-pkg-share light_curtain)/config/curtains.yaml"/>
+    <param from="$(find-pkg-share pick_bringup)/config/jetson.yaml"/>
+  </node>
+  <node pkg="light_curtain" exec="shelf_mapper" name="shelf_mapper" output="screen">
+    <param from="$(find-pkg-share light_curtain)/config/curtains.yaml"/>
+    <param name="require_camera" value="$(var require_camera)"/>
+  </node>
+
+  <node pkg="hand_detect" exec="deepstream_node" name="deepstream_node" output="screen" respawn="true" respawn_delay="5.0" if="$(var camera)">
+    <param from="$(find-pkg-share hand_detect)/config/deepstream.yaml"/>
+    <param from="$(var camera_config)"/>
+    <param name="infer_config" value="$(var infer_config)"/>
+    <param name="display" value="$(var display)"/>
+  </node>
+
+  <node pkg="pick_fusion" exec="fusion_node" name="fusion_node" output="screen">
+    <param from="$(find-pkg-share pick_fusion)/config/fusion.yaml"/>
+    <param from="$(find-pkg-share pick_bringup)/config/cell_zones.yaml"/>
+  </node>
+  <node pkg="pick_fusion" exec="trial_logger" name="trial_logger" output="screen">
+    <param name="log_dir" value="$(var log_dir)"/>
+  </node>
+
+  <node pkg="light_curtain" exec="latency_probe" name="latency_probe" output="screen" if="$(var latency)">
+    <param name="log_dir" value="$(var log_dir)"/>
+  </node>
+  <include file="$(find-pkg-share rosbridge_server)/launch/rosbridge_websocket_launch.xml" if="$(var rosbridge)">
+    <arg name="address" value="127.0.0.1"/>
+  </include>
+</launch>

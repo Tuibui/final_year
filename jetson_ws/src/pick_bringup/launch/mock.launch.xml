@@ -1,0 +1,26 @@
+<!-- No hardware: mock_sensors replaces both curtains and the camera. -->
+<launch>
+  <arg name="log_dir" description="Folder for trial logs"/>
+  <arg name="scenario" default="correct" description="correct, wrong_cell, object or elsewhere"/>
+
+  <arg name="rosbridge" default="false" description="For the pick monitor"/>
+
+  <node pkg="pick_fusion" exec="mock_sensors" name="mock_sensors" output="screen">
+    <param from="$(find-pkg-share pick_bringup)/config/cell_zones.yaml"/>
+    <param name="scenario" value="$(var scenario)"/>
+  </node>
+  <node pkg="light_curtain" exec="shelf_mapper" name="shelf_mapper" output="screen">
+    <param from="$(find-pkg-share light_curtain)/config/curtains.yaml"/>
+    <param name="require_camera" value="true"/>
+  </node>
+  <node pkg="pick_fusion" exec="fusion_node" name="fusion_node" output="screen">
+    <param from="$(find-pkg-share pick_fusion)/config/fusion.yaml"/>
+    <param from="$(find-pkg-share pick_bringup)/config/cell_zones.yaml"/>
+  </node>
+  <node pkg="pick_fusion" exec="trial_logger" name="trial_logger" output="screen">
+    <param name="log_dir" value="$(var log_dir)"/>
+  </node>
+  <include file="$(find-pkg-share rosbridge_server)/launch/rosbridge_websocket_launch.xml" if="$(var rosbridge)">
+    <arg name="address" value="127.0.0.1"/>
+  </include>
+</launch>

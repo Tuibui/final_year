@@ -1,0 +1,18 @@
+# Camera address and login go in models/camera.local.yaml, which Git ignores.
+deepstream_node:
+  ros__parameters:
+    source_type: "rtsp"          # rtsp, file or test
+    rtsp_url: ""
+    file_uri: ""
+    hand_class_id: 0             # TAO EfficientDet-D0
+    confidence_threshold: 0.3    # fusion.yaml applies its own, higher limit
+    roi_top_fraction: 0.5        # only hands centred in the top half are reported
+    # Used instead of roi_top_fraction. Covers every cell zone, and leaves out the floor.
+    roi_polygon: [0.0, 0.0, 1.0, 0.0, 1.0, 0.28, 0.71, 0.49, 0.67, 0.52, 0.22, 0.52, 0.0, 0.42]
+    width: 640                   # must match the exported model
+    height: 480
+    rtsp_latency_ms: 100
+    stale_timeout_ms: 2000
+    max_pipeline_age_ms: 1200
+    reconnect_delay_ms: 2000
+    frame_id: "hikvision_optical_frame"

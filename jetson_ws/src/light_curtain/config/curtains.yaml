@@ -1,0 +1,60 @@
+# GL-R, GL-V and shelf mapping. Addresses are in pick_bringup/config/jetson.yaml.
+# NON-SAFETY monitoring only.
+keyence_glr_driver:
+  ros__parameters:
+    port: 502
+    unit_id: 1
+    register_type: "holding"     # holding (FC03) or input (FC04)
+    start_address: 970           # GC-Link port A, beams 1..16 in the first word
+    beam_count: 52
+    poll_hz: 20.0
+    stale_timeout_s: 0.5
+    timeout_s: 0.2
+    reconnect_delay_s: 1.0
+
+keyence_glv_driver:
+  ros__parameters:
+    baud: 115200
+    beam_count: 40
+    publish_hz: 20.0
+    stale_timeout_s: 1.5         # the ESP repeats an unchanged line every second
+    reconnect_delay_s: 1.0
+
+shelf_mapper:
+  ros__parameters:
+    rows: 5
+    cols: 4                      # column 5 has no GL-V coverage
+    x_beams: 52
+    y_beams: 40
+    x_reverse: true              # GL-R beam 52 at the top
+    y_reverse: false             # GL-V beam 1 (cable end) at the left
+    x_edges: [0.0]               # rows + 1 values in beam units from the top. [0.0] = equal split
+    y_edges: [0.0]
+    pair_window_s: 0.25
+    min_separation_s: 0.15
+    # Two hands = groups of blocked beams with more than max_gap clear beams between
+    # them, for at least multiple_hands_s. Spread fingers and held parts leave small gaps.
+    max_gap: 4
+    multiple_hands_s: 0.3
+    min_beams: 1
+    min_overlap_beams: 2
+    # Measured 2026-12-23 over 20 reaches with this driver: the GL-V reports first.
+    # The node keeps learning it from single-hand reaches.
+    initial_y_minus_x_delay_s: -0.050
+    # true: count a reach only after the camera saw a hand in that cell (fusion_node).
+    require_camera: false
+    camera_timeout_s: 4.0
+    stale_timeout_s: 1.5
+    # cell:quantity/pieces per reach. Large parts use 1 per reach. Small parts are
+    # taken together. These ten sets are the earlier random test sets, not real parts.
+    pick_sets:
+      - "R1C3:1/1, R2C4:4/4, R4C4:4/1, R5C4:3/3"
+      - "R1C1:4/4, R2C1:1/1, R2C2:4/1, R3C4:4/1, R5C1:1/1"
+      - "R2C1:1/1, R3C4:3/1, R4C1:3/3"
+      - "R3C2:1/1, R3C3:4/4, R4C2:4/1, R4C4:1/1, R5C2:1/1"
+      - "R1C3:1/1, R3C4:1/1, R4C1:4/4, R4C2:2/1, R5C3:2/1"
+      - "R1C2:5/5, R2C2:4/1, R3C3:1/1, R5C1:3/1, R5C2:1/1"
+      - "R1C1:1/1, R3C1:2/2, R5C3:3/1"
+      - "R1C1:5/5, R1C3:2/1, R3C1:1/1"
+      - "R2C2:1/1, R3C3:2/2, R5C1:2/1"
+      - "R1C4:1/1, R2C3:3/1, R2C4:2/2, R3C3:2/2"

@@ -1,0 +1,11 @@
+build/
+install/
+log/
+models/*
+!models/.gitkeep
+data/trials/*
+!data/trials/.gitkeep
+deps/
+gui/app/
+bin/
+obj/

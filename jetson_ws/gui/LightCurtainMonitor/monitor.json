@@ -1,0 +1,24 @@
+{
+  "endpoint": "ws://localhost:9090",
+  "staleAfterMs": 1000,
+  "handsTopic": "/shelf/hands",
+  "cameraTopic": "/deepstream/detections",
+  "rows": 5,
+  "cols": 4,
+  "x": {
+    "name": "GL-R",
+    "port": "B",
+    "topic": "/gl_r/status",
+    "beamCount": 52,
+    "reverse": true,
+    "showOssd": false
+  },
+  "y": {
+    "name": "GL-V",
+    "port": "IO-Link",
+    "topic": "/gl_v/status",
+    "beamCount": 40,
+    "reverse": false,
+    "showOssd": true
+  }
+}

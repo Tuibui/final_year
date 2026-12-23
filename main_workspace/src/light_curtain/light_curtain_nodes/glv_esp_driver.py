@@ -104,7 +104,9 @@ class GlvEspDriver(Node):
             buffer = b''
             try:
                 while self.running:
-                    buffer += port.read(512)
+                    # Take what has arrived. A fixed size would wait for the timeout
+                    # on a single line and delay its timestamp by up to 0.5 s.
+                    buffer += port.read(max(1, port.in_waiting))
                     *lines, buffer = buffer.split(b'\n')
                     for raw in lines:
                         self._handle(raw.decode(errors='replace').strip())
