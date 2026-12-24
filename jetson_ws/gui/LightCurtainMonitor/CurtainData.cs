@@ -47,12 +47,39 @@ public sealed record ShelfSnapshot(AxisView X, AxisView Y, bool BridgeConnected,
 public sealed record PickVisitView(string Verdict, bool Final, string[] Options, string Note,
     int Id = 0, string Camera = "");
 
+/// <summary>Centre and size as fractions of the image.</summary>
+public sealed record HandBoxView(double X, double Y, double Width, double Height, double Confidence);
+
 /// <summary>hand_detect/msg/Inspection: is the camera giving results, and how many hands does it see.</summary>
-public sealed record CameraView(bool Working, int Hands, double AgeMs, string Reason, double ReceivedAt)
+public sealed record CameraView(bool Working, int Hands, double AgeMs, string Reason, double ReceivedAt,
+    HandBoxView[]? Boxes = null, bool Steady = true)
 {
     public static CameraView Parse(JsonElement msg, double receivedAt) => new(
         msg.GetProperty("status").GetString() != "UNKNOWN", msg.GetProperty("hand_count").GetInt32(),
-        msg.GetProperty("pipeline_age_ms").GetDouble(), msg.GetProperty("reason").GetString() ?? "", receivedAt);
+        msg.GetProperty("pipeline_age_ms").GetDouble(), msg.GetProperty("reason").GetString() ?? "", receivedAt,
+        msg.TryGetProperty("hands", out var hands) ? hands.EnumerateArray().Select(h => new HandBoxView(
+            h.GetProperty("x").GetDouble(), h.GetProperty("y").GetDouble(), h.GetProperty("width").GetDouble(),
+            h.GetProperty("height").GetDouble(), h.GetProperty("confidence").GetDouble())).ToArray() : null);
+}
+
+/// <summary>
+/// For the display: objects that look like a hand for a moment are not steady. The same limits as
+/// min_visible_s, min_confidence and support_confidence in fusion.yaml, but without cell zones.
+/// </summary>
+public sealed class HandFilter
+{
+    private const double MinVisible = 0.5, MaxGap = 0.6, MinConfidence = 0.8;
+    private double _first, _last = double.NegativeInfinity, _best;
+
+    public CameraView Apply(CameraView camera)
+    {
+        if (!camera.Working || camera.Hands == 0) return camera with { Steady = false };
+        double time = camera.ReceivedAt;
+        if (time - _last > MaxGap) (_first, _best) = (time, 0);
+        _last = time;
+        _best = Math.Max(_best, camera.Boxes is { Length: > 0 } boxes ? boxes.Max(b => b.Confidence) : 0);
+        return camera with { Steady = time - _first >= MinVisible - 1e-9 && _best >= MinConfidence };
+    }
 }
 
 public sealed record PickProgressView(string Cell, int Quantity, int Picked, int PerReach,

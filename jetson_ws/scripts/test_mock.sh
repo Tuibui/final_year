@@ -31,6 +31,7 @@ pick_list() {  # a whole pick list: extra, unseen, accepted, and wrong reaches
   job=$!
   sleep 5
   send 1 /shelf/pick_list "'R2C3:2/1, R1C1'"
+  timeout -s INT 40 ros2 topic echo --csv /fusion/pick_timing pick_fusion/msg/PickTiming > "$logs/timing.csv" 2> /dev/null &
   local reach
   for reach in R2C3 "R2C3 object" ACCEPT R4C4 R1C1; do
     if [ "$reach" = ACCEPT ]; then send 1 /shelf/pick_list ACCEPT; else send 1 /mock/reach "$reach"; sleep 3; fi
@@ -43,9 +44,18 @@ pick_list() {  # a whole pick list: extra, unseen, accepted, and wrong reaches
     echo "FAIL  pick list: expected $want, got '$got'"; tail -20 "$logs/picks.txt"; failed=1
   fi
 }
+timing() {  # hand seen, curtain and confirmed, in order, for each pick the camera confirmed
+  local got
+  got=$(awk -F, '{s=$6+$7/1e9; b=$8+$9/1e9; c=$10+$11/1e9
+    print $5, (s-b < 0.2 && b-s < 0.2 && c-s > 0.4 && c-s < 1.5 ? "ok" : $0)}' "$logs/timing.csv" | paste -sd' ')
+  if [ "$got" = "R2C3 ok R1C1 ok" ]; then echo "OK    timing"; else echo "FAIL  timing: got '$got'"; failed=1; fi
+}
 pick_list
+timing
 run correct    "hand R2C3" CONFIRMED,CONFIRMED,CONFIRMED
 run wrong_cell "hand R2C4" WITHHELD,WITHHELD,WITHHELD
 run object     "object"    CONFIRMED,WITHHELD,WITHHELD
+run flash      "object"    CONFIRMED,CONFIRMED,WITHHELD
+run hover      "object"    CONFIRMED,CONFIRMED,WITHHELD
 run elsewhere  "object"    CONFIRMED,CONFIRMED,WITHHELD
 exit $failed

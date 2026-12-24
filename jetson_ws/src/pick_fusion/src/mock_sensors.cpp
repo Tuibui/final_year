@@ -3,6 +3,8 @@
 //   correct     a hand enters the requested cell
 //   wrong_cell  a hand enters another cell
 //   object      something blocks the requested cell and the camera sees no hand
+//   flash       the same, but something looks like a hand in that cell for 0.15 s
+//   hover       the same, while a hand is held still in front of that cell, before and after
 //   elsewhere   the same, while a hand is visible far from the cell
 // /mock/reach plays one reach at once: "R2C3" or "R2C3 object".
 #include <chrono>
@@ -124,13 +126,16 @@ private:
     out.header.stamp = now();
     out.inference_done = true;
     out.pipeline_age_ms = 0;
-    if (reaching() && scenario_ != "object") {
+    const bool visible = scenario_ != "flash" || now().seconds() - started_ < 0.15;
+    const double t = now().seconds() - started_;
+    const bool hover = scenario_ == "hover" && started_ > 0 && t > -1.0 && t < 2.5;
+    if (hover || (reaching() && scenario_ != "object" && visible)) {
       hand_detect::msg::HandBox box;
       const auto i = static_cast<size_t>((cell_.row - 1) * cols_ + cell_.col - 1);
       box.x = static_cast<float>(centres_[i].x);
       box.y = static_cast<float>(scenario_ == "elsewhere" ? centres_[i].y + 0.4 : centres_[i].y);
       box.width = box.height = 0.05F;
-      box.confidence = out.max_confidence = 0.9F;
+      box.confidence = out.max_confidence = 0.95F;
       out.hands.push_back(box);
       out.hand_count = 1;
     }

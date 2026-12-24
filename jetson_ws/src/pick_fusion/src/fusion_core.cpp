@@ -58,6 +58,146 @@ bool Decision::done() const
            [](const Outcome & o) {return o.state == State::Waiting;});
 }
 
+void Sighting::add(double time, const HandBox & box)
+{
+  if (!first || time < *first) {
+    first = time;
+    x = box.x;
+    y = box.y;
+  }
+  last = last ? std::max(*last, time) : time;
+  best = std::max(best, box.confidence);
+}
+
+bool Sighting::enough(const Config & config) const
+{
+  return first && best >= config.min_confidence &&
+         *last - *first >= config.min_visible_s - 1e-9;
+}
+
+namespace
+{
+// One hand followed from image to image.
+struct Track
+{
+  struct Sight {double time, x, y, confidence;};
+  std::vector<Sight> sights;
+  int missed{0};
+};
+
+// The image is 16:9; both directions count in fractions of its width.
+double travel(double ax, double ay, double bx, double by)
+{
+  return std::hypot(ax - bx, (ay - by) * 9 / 16);
+}
+
+std::vector<Track> follow(
+  const std::deque<CameraSample> & images, double from, double to, double min_confidence)
+{
+  constexpr double kMaxStep = 0.1;
+  constexpr int kMaxMissed = 2;  // inside the shelf a real hand is hidden for longer
+  std::vector<Track> open, closed;
+  for (const auto & image : images) {
+    if (image.time < from || image.time > to) {continue;}
+    for (auto & track : open) {++track.missed;}
+    for (const auto & box : image.hands) {
+      if (box.confidence < min_confidence) {continue;}
+      Track * best = nullptr;
+      double best_step = kMaxStep;
+      for (auto & track : open) {
+        const auto & last = track.sights.back();
+        const double step = travel(last.x, last.y, box.x, box.y);
+        if (track.missed > 0 && step <= best_step) {best = &track; best_step = step;}
+      }
+      if (!best) {best = &open.emplace_back();}
+      best->sights.push_back({image.time, box.x, box.y, box.confidence});
+      best->missed = 0;
+    }
+    for (auto it = open.begin(); it != open.end(); ) {
+      if (it->missed > kMaxMissed) {
+        closed.push_back(std::move(*it));
+        it = open.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  // Tracks still open have missed <= kMaxMissed, closed ones more: the caller needs both.
+  closed.insert(closed.end(), open.begin(), open.end());
+  return closed;
+}
+}  // namespace
+
+Sighting sights_in_zone(
+  const std::deque<CameraSample> & images, const Zone & zone, double start,
+  const std::optional<double> & end, const Config & config)
+{
+  Sighting out;
+  const double lead = config.still_lead_s;
+  const double window = std::max(config.match_window_s, lead + 0.2);
+  const double last_time = end ? *end + window : std::numeric_limits<double>::infinity();
+  for (const auto & track : follow(images, start - window, last_time, config.support_confidence)) {
+    double moved = 0;
+    for (const auto & a : track.sights) {
+      for (const auto & b : track.sights) {moved = std::max(moved, travel(a.x, a.y, b.x, b.y));}
+    }
+    const bool before = lead > 0 && track.sights.front().time <= start - lead;
+    // Unknown until the hand is lost or seen after the reach, so assume it stays for now.
+    const bool lost = track.missed > 2;
+    const bool stays = !lost && (!end || images.back().time < *end + lead ||
+      track.sights.back().time >= *end + lead);
+    const bool stayed = lost && end && track.sights.back().time >= *end + lead;
+    const bool still = before && (stays || stayed) && moved < config.still_travel;
+    for (const auto & s : track.sights) {
+      if (s.time < start - config.match_window_s ||
+        (end && s.time > *end + config.match_window_s) ||
+        distance_to(zone, s.x, s.y) > config.zone_margin) {continue;}
+      if (still) {out.still = true;} else {out.add(s.time, {s.x, s.y, s.confidence});}
+    }
+  }
+  return out;
+}
+
+double first_seen(
+  const std::deque<CameraSample> & images, double time, double x, double y, double earliest,
+  double min_confidence)
+{
+  constexpr double kMaxStep = 0.2;  // a fast hand between two images
+  constexpr int kMaxMissed = 2;
+  const std::vector<HandBox> start{{x, y, 1.0}};
+  const std::vector<HandBox> * later = &start;  // the image the hand was last found in
+  int missed = 0;
+  for (auto image = images.rbegin(); image != images.rend(); ++image) {
+    if (image->time >= time) {
+      if (image->time == time) {later = &image->hands;}
+      continue;
+    }
+    if (image->time < earliest) {break;}
+    const HandBox * best = nullptr;
+    double best_step = kMaxStep;
+    for (const auto & box : image->hands) {
+      const double step = travel(box.x, box.y, x, y);
+      if (box.confidence < min_confidence || step > best_step) {continue;}
+      // It belongs to another hand if that one is nearer to it in the later image.
+      const bool other = std::any_of(later->begin(), later->end(), [&](const HandBox & b) {
+            return b.confidence >= min_confidence && (b.x != x || b.y != y) &&
+                   travel(box.x, box.y, b.x, b.y) < step;
+          });
+      if (!other) {best = &box; best_step = step;}
+    }
+    if (best) {
+      time = image->time;
+      x = best->x;
+      y = best->y;
+      later = &image->hands;
+      missed = 0;
+    } else if (++missed > kMaxMissed) {
+      break;
+    }
+  }
+  return time;
+}
+
 FusionCore::FusionCore(Config config)
 : config_(std::move(config))
 {
@@ -73,6 +213,17 @@ FusionCore::FusionCore(Config config)
       config_.timeout_s})
   {
     if (!std::isfinite(v) || v <= 0) {throw std::invalid_argument("fusion limits must be positive");}
+  }
+  if (!std::isfinite(config_.still_lead_s) || config_.still_lead_s < 0 ||
+    !std::isfinite(config_.still_travel) || config_.still_travel < 0)
+  {
+    throw std::invalid_argument("still_lead_s and still_travel must not be negative");
+  }
+  if (!std::isfinite(config_.min_visible_s) || config_.min_visible_s < 0 ||
+    !(config_.support_confidence > 0 && config_.support_confidence <= config_.min_confidence))
+  {
+    throw std::invalid_argument(
+            "min_visible_s must not be negative; support_confidence must be above 0 and at most min_confidence");
   }
 }
 
@@ -92,7 +243,7 @@ std::string FusionCore::request(const Cell & target, double now)
   decision_ = fresh;
   hits_.clear();
   images_.clear();
-  started_ = multiple_ = image_during_hit_ = hand_during_hit_ = false;
+  started_ = multiple_ = image_during_hit_ = hand_during_hit_ = brief_ = still_ = false;
   wrong_.reset();
   left_at_.reset();
   return "";
@@ -135,7 +286,7 @@ bool FusionCore::update(double now)
   const Zone & zone = config_.zones[static_cast<size_t>(
         (before.target.row - 1) * config_.cols + before.target.col - 1)];
 
-  bool camera_hand = false, near_hand = false;
+  bool camera_hand = false;
   for (const auto & image : images_) {
     // hits_ is in time order, so only the neighbours of the image time matter.
     const auto after = std::lower_bound(hits_.begin(), hits_.end(), image.time);
@@ -148,13 +299,17 @@ bool FusionCore::update(double now)
       if (box.confidence < config_.min_confidence) {continue;}
       camera_hand = true;
       const double distance = distance_to(zone, box.x, box.y);
-      near_hand |= distance <= config_.zone_margin;
       if (!decision_->nearest || distance < decision_->nearest->distance) {
         decision_->nearest = Evidence{box, distance};
       }
     }
   }
   hand_during_hit_ |= camera_hand;
+  Sighting in_zone;
+  if (!hits_.empty()) {in_zone = sights_in_zone(images_, zone, hits_.front(), left_at_, config_);}
+  const bool near_hand = in_zone.enough(config_);
+  still_ = !near_hand && in_zone.still;
+  brief_ = !near_hand && in_zone.best >= config_.min_confidence;
 
   const bool allowed = !multiple_ && !wrong_ && last_curtain_ && last_curtain_->valid;
   if (allowed && !hits_.empty()) {
@@ -195,6 +350,8 @@ std::string FusionCore::reason_for(size_t method) const
   if (hits_.empty()) {return started_ ? "cell not confirmed" : "no hand entered";}
   if (!image_during_hit_) {return "no camera result";}
   if (!hand_during_hit_) {return "camera saw no hand";}
+  if (method == AndPosition && still_) {return "hand did not move with the reach";}
+  if (method == AndPosition && brief_) {return "hand seen too briefly";}
   return method == AndPosition ? "hand is outside the cell zone" : "not confirmed";
 }
 
@@ -207,10 +364,11 @@ void ReachMonitor::observe(
     Reach fresh;
     fresh.id = id;
     fresh.start = time;
+    fresh.after = last_end_;
     it = open_.insert(open_.end(), fresh);
   }
   it->cell = cell;
-  if (final && !it->end) {it->end = time;}
+  if (final && !it->end) {it->end = last_end_ = time;}
 }
 
 ReachCheck ReachMonitor::check(const Reach & reach) const
@@ -221,6 +379,7 @@ ReachCheck ReachMonitor::check(const Reach & reach) const
   const Zone & zone = config_.zones[static_cast<size_t>(
         (out.cell.row - 1) * config_.cols + out.cell.col - 1)];
   bool image_seen = false;
+  const Sighting in_zone = sights_in_zone(images_, zone, reach.start, reach.end, config_);
   for (const auto & image : images_) {
     if (image.time < reach.start - config_.match_window_s ||
       (reach.end && image.time > *reach.end + config_.match_window_s)) {continue;}
@@ -232,9 +391,16 @@ ReachCheck ReachMonitor::check(const Reach & reach) const
       if (!out.nearest || distance < out.nearest->distance) {out.nearest = Evidence{box, distance};}
     }
   }
-  out.confirmed = out.nearest && out.nearest->distance <= config_.zone_margin;
+  out.confirmed = in_zone.enough(config_);
+  if (out.confirmed) {
+    out.started_at = reach.start;
+    out.hand_seen_at = first_seen(
+      images_, *in_zone.first, in_zone.x, in_zone.y, reach.after, config_.support_confidence);
+  }
   if (!out.confirmed) {
     out.reason = !image_seen ? "no camera result" : !out.hand_seen ? "camera saw no hand" :
+      in_zone.still ? "hand did not move with the reach" :
+      in_zone.best >= config_.min_confidence ? "hand seen too briefly" :
       "hand is outside the cell zone";
   }
   return out;
@@ -258,7 +424,7 @@ std::vector<ReachCheck> ReachMonitor::update(double now)
       ++it;
     }
   }
-  const double keep = (open_.empty() ? now : open_.front().start) - 2.0;
+  const double keep = (open_.empty() ? now : open_.front().start) - 5.0;
   while (!images_.empty() && images_.front().time < keep) {images_.pop_front();}
   return out;
 }

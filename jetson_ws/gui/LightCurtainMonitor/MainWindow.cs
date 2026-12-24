@@ -15,6 +15,9 @@ public sealed class MainWindow : Window
     private readonly TextBlock _yStatus = StatusLabel("Y: DISCONNECTED");
     private readonly TextBlock _camera = StatusLabel("Camera: —");
     private readonly PickPanel _panel = new();
+    private readonly SensorPanel _sensors = new() { IsVisible = false };
+    private readonly TimingPanel _timing = new() { IsVisible = false };
+    private string? _timingError;
     private readonly TextBlock _bridge = StatusLabel("ROSbridge: connecting");
     private readonly TextBlock _cells = StatusLabel("Cells: —");
     private readonly TextBox _endpoint = new() { Watermark = "ws://localhost:9090", MinWidth = 180, FontSize = 12 };
@@ -24,7 +27,7 @@ public sealed class MainWindow : Window
     private readonly LatencyPanel _latency = new();
     private readonly ComboBox _pickSetNumber = new()
     {
-        ItemsSource = new[] { "Manual" }.Concat(Enumerable.Range(1, 10).Select(i => $"Set {i:00}")).ToArray(),
+        ItemsSource = new[] { "Manual" }.Concat(Enumerable.Range(1, 11).Select(i => $"Set {i:00}")).ToArray(),
         SelectedIndex = 1, MinWidth = 100, FontSize = 12
     };
     private readonly TextBox _pickList = new() { Watermark = "R1C1, R1C3, R2C3", MinWidth = 190, FontSize = 12, IsVisible = false };
@@ -40,7 +43,7 @@ public sealed class MainWindow : Window
     private readonly Viewbox _shelfBox, _latencyBox;
     private ViewMode _viewMode = ViewMode.Cells;
 
-    public enum ViewMode { Cells, Beams, Latency }
+    public enum ViewMode { Cells, Sensors, Timing, Beams, Latency }
     private readonly DispatcherTimer _timer;
     private CancellationTokenSource? _cancellation;
     private Task? _connectionTask;
@@ -85,6 +88,14 @@ public sealed class MainWindow : Window
         Grid.SetRow(_panel, 2);
         Grid.SetColumn(_panel, 1);
         root.Children.Add(_panel);
+        Grid.SetRow(_sensors, 2);
+        Grid.SetColumnSpan(_sensors, 2);
+        root.Children.Add(_sensors);
+        Grid.SetRow(_timing, 2);
+        Grid.SetColumnSpan(_timing, 2);
+        root.Children.Add(_timing);
+        _timing.Start.Click += (_, _) => RecordTiming(true);
+        _timing.Stop.Click += (_, _) => RecordTiming(false);
         Grid.SetColumnSpan(_pickBar, 2);
         Grid.SetRow(_pickBar, 1);
         root.Children.Add(_pickBar);
@@ -92,11 +103,15 @@ public sealed class MainWindow : Window
             ColumnSpacing = 16, Margin = new Thickness(0, 0, 0, 8) };
         Control[] controls = [_xStatus, _yStatus, _camera, _cells, _bridge, _endpoint, _mode, _resetLatency, _connect];
         ToolTip.SetTip(_mode, "CELLS: one hand per pick (multiple hands = ERROR)\n" +
+            "SENSORS: live values of the curtains and the camera, separately\n" +
+            "TIMING: from the first image of the reaching hand to the confirmation, with recording\n" +
             "BEAMS: raw beams only\nLATENCY: timing of each curtain and GL-V minus GL-R per hand (latency_probe)");
         ToolTip.SetTip(_resetLatency, "Clear latency statistics and start new CSV files");
         _mode.Click += (_, _) => SetMode(_viewMode switch
         {
-            ViewMode.Cells => ViewMode.Beams,
+            ViewMode.Cells => ViewMode.Sensors,
+            ViewMode.Sensors => ViewMode.Timing,
+            ViewMode.Timing => ViewMode.Beams,
             ViewMode.Beams => ViewMode.Latency,
             _ => ViewMode.Cells,
         });
@@ -135,6 +150,7 @@ public sealed class MainWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            try { _client.Timing.Stop(); } catch (IOException) { }
             _timer.Stop();
             _cancellation?.Cancel();
         };
@@ -166,21 +182,46 @@ public sealed class MainWindow : Window
         finally { if (!_closed) _connect.IsEnabled = true; }
     }
 
+    /// <summary>Recording goes on while another page is shown, so a set can be picked meanwhile.</summary>
+    public void RecordTiming(bool on)
+    {
+        try
+        {
+            _timingError = null;
+            if (on) _client.Timing.Start(_options.LogDirectory);
+            else _client.Timing.Stop();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            _timingError = $"Cannot save: {error.Message}";
+        }
+        ShowMode();
+        _timing.Update(_client.Timing, _timingError);
+    }
+
+    private void ShowMode() => _mode.Content = $"Mode: {_viewMode.ToString().ToUpperInvariant()}{(_client.Timing.Recording ? " · REC" : "")}";
+
     public void SetMode(ViewMode mode)
     {
         _viewMode = mode;
         _shelf.CellMode = mode == ViewMode.Cells;
-        _shelfBox.IsVisible = mode != ViewMode.Latency;
+        _shelfBox.IsVisible = mode is ViewMode.Cells or ViewMode.Beams;
+        _sensors.IsVisible = mode == ViewMode.Sensors;
+        _timing.IsVisible = mode == ViewMode.Timing;
         _latencyBox.IsVisible = _resetLatency.IsVisible = mode == ViewMode.Latency;
         _pickBar.IsVisible = _panel.IsVisible = mode == ViewMode.Cells;
-        _mode.Content = $"Mode: {mode.ToString().ToUpperInvariant()}";
+        ShowMode();
         RenderSnapshot(_client.Snapshot());
     }
+
+    public TimingRecorder Timing => _client.Timing;
 
     public void RenderSnapshot(ShelfSnapshot state)
     {
         _shelf.Update(state);
         _latency.Update(state);
+        _sensors.Update(state);
+        if (_timing.IsVisible) _timing.Update(_client.Timing, _timingError);
         UpdateAxisStatus(_xStatus, "X", state.X);
         UpdateAxisStatus(_yStatus, "Y", state.Y);
         if (state.Y.Ossd is bool yOssd) _yStatus.Text += yOssd ? " · OSSD ON" : " · OSSD OFF";
@@ -192,7 +233,7 @@ public sealed class MainWindow : Window
         RenderPick(state.Pick);
         _camera.IsVisible = _options.CameraTopic.Length > 0;
         bool cameraOk = state.Camera is { Working: true };
-        _camera.Text = !cameraOk ? "Camera: NO RESULT" : state.Camera!.Hands == 0 ? "Camera: LIVE"
+        _camera.Text = !cameraOk ? "Camera: NO RESULT" : state.Camera!.Hands == 0 || !state.Camera.Steady ? "Camera: LIVE"
             : $"Camera: LIVE · hand = {state.Camera.Hands}";
         _camera.Foreground = Brush(cameraOk ? "#16734B" : "#B42318");
         ToolTip.SetTip(_camera, state.Camera is { } c ? $"Result age {c.AgeMs:0} ms, {c.Reason}" : "No recent camera message");

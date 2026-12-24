@@ -221,7 +221,7 @@ public sealed class MonitorTests
             using var socket = (await context.AcceptWebSocketAsync(null)).WebSocket;
             var buffer = new byte[4096];
             var topics = new List<string>();
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < 7; i++)
             {
                 var response = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), cancellation.Token);
                 using var subscription = JsonDocument.Parse(buffer.AsMemory(0, response.Count));
@@ -229,7 +229,7 @@ public sealed class MonitorTests
                 topics.Add(subscription.RootElement.GetProperty("topic").GetString()!);
             }
             Assert.Equal(new[] { "/gl_r/status", "/gl_v/status", "/shelf/hands", "/latency/stats", "/shelf/pick_status",
-                "/deepstream/detections" }, topics);
+                "/deepstream/detections", "/fusion/pick_timing" }, topics);
             byte[] latencyBytes = JsonSerializer.SerializeToUtf8Bytes(new { op = "publish", topic = "/latency/stats",
                 msg = new { entry_count = 3, entry_median_ms = 104.5, csv_path = "/tmp/a.csv", detail = "ok" } });
             await socket.SendAsync(new ArraySegment<byte>(latencyBytes), WebSocketMessageType.Text, true, cancellation.Token);
@@ -381,5 +381,109 @@ public sealed class MonitorTests
         Assert.Equal(2, panel.Rows);
         panel.Update(Picking("OK") with { Camera = null }, true);
         Assert.Equal("Camera not ready", panel.Title);
+    }
+
+    [AvaloniaFact]
+    public void SensorsAreShownSeparately()
+    {
+        using var json = JsonDocument.Parse("""
+            {"status":"hand = 1","hand_count":1,"pipeline_age_ms":270,"reason":"",
+             "hands":[{"x":0.6,"y":0.3,"width":0.1,"height":0.2,"confidence":0.97}]}
+            """);
+        var hand = CameraView.Parse(json.RootElement, CurtainData.Now);
+        var clear = new HandsView(true, false, [], [], "", 0, CurtainData.Now);
+        var state = Picking("IDLE") with { Camera = hand, Hands = clear with { Hands = [new(1, 2, 3)] } };
+        var window = new MainWindow(new MonitorOptions(), startServices: false);
+        try
+        {
+            window.Show();
+            window.SetMode(MainWindow.ViewMode.Sensors);
+            window.RenderSnapshot(state);
+            using var screenshot = window.CaptureRenderedFrame();
+            Assert.NotNull(screenshot);
+            if (Environment.GetEnvironmentVariable("SENSORS_PNG") is { } path) screenshot.Save(path);
+        }
+        finally { window.Close(); }
+        var panel = new SensorPanel();
+        panel.Update(state);
+        Assert.Equal("R2C3", panel.XyTitle);
+        Assert.Equal("HAND DETECTED", panel.HandTitle);
+        Assert.Contains("97%", panel.HandDetail);
+        panel.Update(state with { Hands = clear });                       // camera only
+        Assert.Equal("CLEAR", panel.XyTitle);
+        Assert.Equal("HAND DETECTED", panel.HandTitle);
+        panel.Update(state with { Camera = null, Hands = clear with { Candidates = [new(0, 2, 0)] } });
+        Assert.Equal("NOT CONFIRMED", panel.XyTitle);
+        Assert.Contains("Row (GL-R): 2", panel.XyDetail);
+        Assert.Equal("NO DATA", panel.HandTitle);
+    }
+
+    [Fact]
+    public void ABriefDetectionIsNotShownAsAHand()
+    {
+        static CameraView See(double t, double confidence) => new(true, confidence > 0 ? 1 : 0, 270, "", t,
+            confidence > 0 ? [new(0.5, 0.3, 0.1, 0.1, confidence)] : []);
+        var flash = new HandFilter();
+        foreach (double t in new[] { 1.0, 1.08, 1.16, 1.24 }) Assert.False(flash.Apply(See(t, 0.95)).Steady);
+        Assert.False(flash.Apply(See(1.3, 0)).Steady);
+        Assert.False(flash.Apply(See(3.0, 0.95)).Steady);   // a new flash starts again
+        var hidden = new HandFilter();                      // seen going in and coming out
+        hidden.Apply(See(1.0, 0.95));
+        hidden.Apply(See(1.1, 0));
+        Assert.True(hidden.Apply(See(1.5, 0.45)).Steady);
+        var weak = new HandFilter();
+        foreach (double t in new[] { 1.0, 1.3, 1.6 }) Assert.False(weak.Apply(See(t, 0.6)).Steady);
+
+        var panel = new SensorPanel();
+        panel.Update(Picking("IDLE") with { Camera = See(1.0, 0.95) with { Steady = false } });
+        Assert.Equal("NO HAND", panel.HandTitle);
+        Assert.Contains("ignored", panel.HandDetail);
+    }
+
+    private static ReachTiming Timed(int id, double seen, double curtain, double confirmed)
+    {
+        static string time(double t) => $"{{\"sec\":{(int)t},\"nanosec\":{(long)Math.Round((t - (int)t) * 1e9)}}}";
+        using var json = JsonDocument.Parse($"{{\"visit_id\":{id},\"cell\":\"R2C3\",\"hand_seen\":{time(seen)}," +
+            $"\"curtain\":{time(curtain)},\"confirmed\":{time(confirmed)}}}");
+        return ReachTiming.Parse(json.RootElement);
+    }
+
+    [AvaloniaFact]
+    public void TimingPageRecordsFromHandSeenToConfirmed()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "timing_" + Guid.NewGuid());
+        var window = new MainWindow(new MonitorOptions { LogDirectory = folder }, startServices: false);
+        try
+        {
+            window.Show();
+            window.SetMode(MainWindow.ViewMode.Timing);
+            window.Timing.Add(Timed(1, 100, 100.2, 100.9));   // before Start: shown, not saved
+            window.RecordTiming(true);
+            Assert.Empty(window.Timing.Results);
+            window.SetMode(MainWindow.ViewMode.Cells);              // recording goes on
+            window.Timing.Add(Timed(2, 110, 110.25, 111));
+            window.Timing.Add(Timed(3, 120, 120.15, 121.2));
+            window.SetMode(MainWindow.ViewMode.Timing);
+            window.RenderSnapshot(Picking("IDLE"));
+            using var screenshot = window.CaptureRenderedFrame();
+            Assert.NotNull(screenshot);
+            if (Environment.GetEnvironmentVariable("TIMING_PNG") is { } path) screenshot.Save(path);
+            var panel = new TimingPanel();
+            panel.Update(window.Timing, null);
+            Assert.Equal("1200 ms", panel.Big);
+            Assert.Equal(["2", "R2C3", "150", "1050", "1200"], Enumerable.Range(0, 5).Select(c => panel.Cell(1, c)));
+            Assert.Equal("1100", panel.Cell(11, 4));                // mean
+            window.RecordTiming(false);
+            string[] lines = File.ReadAllLines(window.Timing.Path);
+            Assert.Equal(TimingRecorder.Header, lines[0]);
+            Assert.Equal(3, lines.Length);
+            Assert.EndsWith("250.0,750.0,1000.0", lines[1]);
+            string[] summary = File.ReadAllLines(window.Timing.Path.Replace(".csv", "_summary.csv"));
+            Assert.Equal("hand seen to confirmed,2,1100.0,141.4,1000.0,1200.0", summary[3]);
+            string first = window.Timing.Path;
+            window.RecordTiming(true);                              // a new file, not the old one
+            Assert.NotEqual(first, window.Timing.Path);
+        }
+        finally { window.Close(); if (Directory.Exists(folder)) Directory.Delete(folder, true); }
     }
 }

@@ -19,6 +19,7 @@ find_package(Threads REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/MethodDecision.msg"
   "msg/PickDecision.msg"
+  "msg/PickTiming.msg"
   DEPENDENCIES std_msgs builtin_interfaces
 )
 rosidl_get_typesupport_target(typesupport ${PROJECT_NAME} "rosidl_typesupport_cpp")

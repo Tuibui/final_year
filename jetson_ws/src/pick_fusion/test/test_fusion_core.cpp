@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 #include "pick_fusion/fusion_core.hpp"
@@ -17,6 +19,7 @@ protected:
     Config c;
     c.rows = 2;
     c.cols = 2;
+    c.min_visible_s = 0;
     for (const Point p : {Point{0.2, 0.2}, {0.4, 0.2}, {0.2, 0.4}, {0.4, 0.4}}) {
       c.zones.push_back({{p.x - .05, p.y - .05}, {p.x + .05, p.y - .05},
           {p.x + .05, p.y + .05}, {p.x - .05, p.y + .05}});
@@ -181,6 +184,7 @@ protected:
     Config c;
     c.rows = 1;
     c.cols = 2;
+    c.min_visible_s = 0;
     c.zones = {{{.1, .1}, {.3, .1}, {.3, .3}, {.1, .3}}, {{.4, .1}, {.6, .1}, {.6, .3}, {.4, .3}}};
     return c;
   }
@@ -225,4 +229,162 @@ TEST_F(Reaches, LateImageStillCounts)
   EXPECT_TRUE(m.update(1.9).empty());
   m.add_camera({1.3, {{.2, .2, .9}}});
   EXPECT_EQ(m.update(2.0).size(), 1U);
+}
+
+class BriefSights : public Reaches
+{
+protected:
+  static Config strict()
+  {
+    Config c = config();
+    c.min_confidence = 0.7;
+    c.min_visible_s = 0.3;
+    return c;
+  }
+  void reach(std::vector<CameraSample> images)
+  {
+    s.observe(1, Cell{1, 1}, false, 1.0);
+    for (auto & image : images) {s.add_camera(image);}
+    s.observe(1, Cell{1, 1}, true, 2.0);
+  }
+  ReachMonitor s{strict()};
+};
+
+TEST_F(BriefSights, AFlashIsNotAHand)
+{
+  reach({{1.1, {{.2, .2, .95}}}, {1.17, {{.2, .2, .95}}}, {1.24, {{.2, .2, .95}}}, {1.9, {}}});
+  const auto checks = s.update(9.0);
+  ASSERT_EQ(checks.size(), 1U);
+  EXPECT_FALSE(checks[0].confirmed);
+  EXPECT_EQ(checks[0].reason, "hand seen too briefly");
+}
+
+TEST_F(BriefSights, AHandHiddenHalfwayIsStillAHand)
+{
+  reach({{1.0, {{.2, .2, .9}}}, {1.1, {}}, {1.3, {}}, {1.5, {{.2, .2, .45}}}});
+  const auto checks = s.update(2.1);
+  ASSERT_EQ(checks.size(), 1U);
+  EXPECT_TRUE(checks[0].confirmed);
+}
+
+TEST_F(BriefSights, WeakSightsAloneOrOutsideTheZoneAreNotEnough)
+{
+  reach({{1.0, {{.2, .2, .6}}}, {1.5, {{.2, .2, .6}}}, {1.9, {{.5, .2, .9}}}});
+  const auto checks = s.update(9.0);
+  ASSERT_EQ(checks.size(), 1U);
+  EXPECT_FALSE(checks[0].confirmed);
+}
+
+TEST(BriefRequest, FlashFoolsOnlyTheSimplerRules)
+{
+  Config c;
+  c.rows = c.cols = 1;
+  c.zones = {{{.1, .1}, {.3, .1}, {.3, .3}, {.1, .3}}};
+  for (const bool flash : {true, false}) {
+    FusionCore core(c);
+    core.add_curtain({0.0, true, false, false, std::nullopt});
+    ASSERT_EQ(core.request({1, 1}, 0.5), "");
+    for (double t = 1.0; t < 2.0; t += 0.05) {
+      core.add_curtain({t, true, false, true, Cell{1, 1}});
+      std::vector<HandBox> hands;
+      if (!flash || t < 1.15) {hands.push_back({.2, .2, .95});}
+      core.add_camera({t, hands});
+      core.update(t);
+    }
+    core.add_curtain({2.0, true, false, false, std::nullopt});
+    core.update(5.0);
+    const auto & m = core.decision()->methods;
+    EXPECT_EQ(m[AndRule].state, State::Confirmed);
+    EXPECT_EQ(m[AndPosition].state, flash ? State::Withheld : State::Confirmed);
+    if (flash) {EXPECT_EQ(m[AndPosition].reason, "hand seen too briefly");}
+  }
+}
+
+class StillHand : public ::testing::Test
+{
+protected:
+  // Images every 0.08 s from 0 to 4 s; the beams are blocked from 1.5 s to 2.3 s.
+  template<typename Hand>
+  static ReachCheck play(Hand hand)
+  {
+    Config c;
+    c.rows = c.cols = 1;
+    c.zones = {{{.4, .25}, {.52, .25}, {.52, .45}, {.4, .45}}};
+    c.min_confidence = 0.8;
+    c.min_visible_s = 0.3;
+    c.reach_grace_s = 1.5;
+    ReachMonitor m(c);
+    std::vector<ReachCheck> all;
+    for (double t = 0; t < 4.5; t += 0.08) {
+      if (t >= 1.5) {m.observe(1, Cell{1, 1}, t >= 2.3, std::min(t, 2.3));}
+      m.add_camera({t, hand(t)});
+      for (const auto & check : m.update(t + 0.3)) {all.push_back(check);}
+    }
+    EXPECT_EQ(all.size(), 1U);
+    return all.empty() ? ReachCheck{} : all[0];
+  }
+};
+
+TEST_F(StillHand, HeldInFrontWhileAFootBlocksTheBeams)
+{
+  // A hand trembles, and the detector drops an image now and then.
+  const auto check = play([](double t) {
+        if (static_cast<int>(t / 0.08) % 9 == 0) {return std::vector<HandBox>{};}
+        return std::vector<HandBox>{{.48 + .01 * std::sin(9 * t), .41 + .015 * std::cos(7 * t), .98}};
+      });
+  EXPECT_FALSE(check.confirmed);
+  EXPECT_EQ(check.reason, "hand did not move with the reach");
+}
+
+TEST_F(StillHand, WaitingInFrontAndThenReachingInCounts)
+{
+  EXPECT_TRUE(play([](double t) {
+        const double in = t < 1.4 ? 0 : t < 1.8 ? (t - 1.4) / 0.4 : t < 2.1 ? 1 : std::max(0., 1 - (t - 2.1) / 0.4);
+        return std::vector<HandBox>{{.47, .44 - .19 * in, .95}};
+      }).confirmed);
+}
+
+TEST_F(StillHand, HiddenInsideTheShelfCounts)
+{
+  EXPECT_TRUE(play([](double t) {
+        if (t > 1.65 && t < 2.05) {return std::vector<HandBox>{};}
+        return std::vector<HandBox>{{.47, .40, .95}};
+      }).confirmed);
+}
+
+TEST_F(StillHand, TheOtherHandMayStayInFront)
+{
+  EXPECT_TRUE(play([](double t) {
+        std::vector<HandBox> hands{{.43, .43, .9}};
+        if (t > 1.45 && t < 2.4) {hands.push_back({.50, .30, .95});}
+        return hands;
+      }).confirmed);
+}
+
+TEST(FirstSeen, FollowsOnlyTheHandThatReachesIn)
+{
+  // Hand A rests at the left all the time. Hand B comes in at 1.0 s, is missed once, and
+  // passes near A on its way to the cell, reached at 1.5 s.
+  std::deque<CameraSample> images;
+  for (int i = 0; i <= 20; ++i) {
+    const double t = i * 0.1;
+    CameraSample image{t, {{.30, .50, .9}}};
+    if (i >= 10 && i != 12) {image.hands.push_back({.60 - .05 * (i - 10), .60 - .04 * (i - 10), .9});}
+    images.push_back(image);
+  }
+  EXPECT_NEAR(first_seen(images, 1.5, .35, .40, 0, 0.4), 1.0, 1e-9);
+  EXPECT_NEAR(first_seen(images, 1.5, .35, .40, 1.25, 0.4), 1.3, 1e-9);  // not into the reach before
+  EXPECT_NEAR(first_seen(images, 1.5, .35, .40, 0, 0.95), 1.5, 1e-9);    // too unsure to follow
+}
+
+TEST_F(BriefSights, ReportsWhenTheHandCameIntoView)
+{
+  // Outside the zone first, then in it.
+  reach({{0.5, {{.20, .50, .9}}}, {0.6, {{.20, .42, .9}}}, {0.7, {{.20, .34, .9}}},
+      {0.8, {{.2, .28, .9}}}, {1.0, {{.2, .2, .9}}}, {1.3, {{.2, .2, .9}}}});
+  const auto checks = s.update(1.4);
+  ASSERT_EQ(checks.size(), 1U);
+  EXPECT_TRUE(checks[0].confirmed);
+  EXPECT_DOUBLE_EQ(checks[0].hand_seen_at, 0.5);
+  EXPECT_DOUBLE_EQ(checks[0].started_at, 1.0);
 }

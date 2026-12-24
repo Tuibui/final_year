@@ -12,7 +12,9 @@ public sealed class RosbridgeClient(MonitorOptions options)
     private LatencyView? _latency;
     private PickView? _pick;
     private CameraView? _camera;
+    private readonly HandFilter _handFilter = new();
     private ClientWebSocket? _socket;
+    public TimingRecorder Timing { get; } = new();
     private readonly SemaphoreSlim _send = new(1, 1);
     private string? _xError, _yError;
     private bool _connected;
@@ -101,6 +103,9 @@ public sealed class RosbridgeClient(MonitorOptions options)
                 if (options.CameraTopic.Length > 0)
                     await Subscribe(socket, "camera", options.CameraTopic, cancellation,
                         "hand_detect/msg/Inspection");
+                if (options.TimingTopic.Length > 0)   // every message: each one is a different reach
+                    await Subscribe(socket, "timing", options.TimingTopic, cancellation,
+                        "pick_fusion/msg/PickTiming", throttleMs: 0);
                 _socket = socket;
                 lock (_gate) { _connected = true; _detail = "ROSbridge connected"; }
                 var buffer = new byte[16 * 1024];
@@ -136,12 +141,12 @@ public sealed class RosbridgeClient(MonitorOptions options)
     }
 
     private static Task Subscribe(ClientWebSocket socket, string id, string topic, CancellationToken token,
-        string type = "light_curtain/msg/CurtainStatus")
+        string type = "light_curtain/msg/CurtainStatus", int throttleMs = 100)
     {
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             op = "subscribe", id, topic, type,
-            throttle_rate = 100, queue_length = 1
+            throttle_rate = throttleMs, queue_length = throttleMs > 0 ? 1 : 0
         });
         return socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, token);
     }
@@ -177,11 +182,18 @@ public sealed class RosbridgeClient(MonitorOptions options)
             }
             return;
         }
+        if (options.TimingTopic.Length > 0 && topic == options.TimingTopic)
+        {
+            try { Timing.Add(ReachTiming.Parse(root.GetProperty("msg"))); }
+            catch (Exception error) when (error is JsonException or FormatException or IOException or
+                InvalidOperationException or KeyNotFoundException) { }
+            return;
+        }
         if (options.CameraTopic.Length > 0 && topic == options.CameraTopic)
         {
             try
             {
-                var camera = CameraView.Parse(root.GetProperty("msg"), CurtainData.Now);
+                var camera = _handFilter.Apply(CameraView.Parse(root.GetProperty("msg"), CurtainData.Now));
                 lock (_gate) _camera = camera;
             }
             catch (Exception error) when (error is JsonException or FormatException or

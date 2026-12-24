@@ -16,4 +16,4 @@ if [ "${1:-}" = mock ]; then shift; set -- mock rosbridge:=true "$@"; else set -
 "$root/scripts/run.sh" "$@" > "$root/data/run.txt" 2>&1 &
 system=$!
 trap 'kill -INT -- "-$system" 2> /dev/null; wait "$system" 2> /dev/null' EXIT
-"$app" --endpoint ws://localhost:9090
+"$app" --endpoint ws://localhost:9090 --log-dir "$root/data/trials"

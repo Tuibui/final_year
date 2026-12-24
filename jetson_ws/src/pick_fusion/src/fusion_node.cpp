@@ -4,6 +4,7 @@
 // Start one request:  ros2 topic pub --once /fusion/request std_msgs/msg/String "{data: R2C3}"
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -18,6 +19,7 @@
 
 #include "pick_fusion/fusion_core.hpp"
 #include "pick_fusion/msg/pick_decision.hpp"
+#include "pick_fusion/msg/pick_timing.hpp"
 
 using namespace std::chrono_literals;
 using hand_detect::msg::Inspection;
@@ -25,6 +27,7 @@ using light_curtain::msg::CameraCheck;
 using light_curtain::msg::PickStatus;
 using light_curtain::msg::ShelfHands;
 using pick_fusion::msg::PickDecision;
+using pick_fusion::msg::PickTiming;
 
 class FusionNode : public rclcpp::Node
 {
@@ -45,6 +48,7 @@ public:
     request_ = create_subscription<std_msgs::msg::String>("/fusion/request", 10,
         [this](std_msgs::msg::String::ConstSharedPtr m) {on_request(m->data);});
     checks_ = create_publisher<CameraCheck>("/fusion/camera_check", 10);
+    timing_ = create_publisher<PickTiming>("/fusion/pick_timing", 10);
     picks_ = create_subscription<PickStatus>("/shelf/pick_status", 10,
         [this](PickStatus::ConstSharedPtr m) {on_picks(*m);});
     timer_ = create_wall_timer(20ms, [this] {update();});
@@ -67,6 +71,10 @@ private:
       }
     }
     c.min_confidence = declare_parameter<double>("min_confidence", c.min_confidence);
+    c.min_visible_s = declare_parameter<double>("min_visible_s", c.min_visible_s);
+    c.support_confidence = declare_parameter<double>("support_confidence", c.support_confidence);
+    c.still_lead_s = declare_parameter<double>("still_lead_s", c.still_lead_s);
+    c.still_travel = declare_parameter<double>("still_travel", c.still_travel);
     c.match_window_s = declare_parameter<double>("match_window_s", c.match_window_s);
     c.zone_margin = declare_parameter<double>("zone_margin", c.zone_margin);
     c.reach_grace_s = declare_parameter<double>("reach_grace_s", c.reach_grace_s);
@@ -163,6 +171,16 @@ private:
   {
     const double stamp = rclcpp::Time(msg.header.stamp).seconds();
     if (msg.visits.empty()) {return;}
+    // Only correct picks are timed: shelf_mapper knows the list. The times themselves are older.
+    for (const auto & visit : msg.visits) {
+      const auto it = confirmed_.find(visit.visit_id);
+      if (it == confirmed_.end() || !visit.final) {continue;}
+      if (visit.verdict == "OK") {
+        it->second.header.stamp = msg.header.stamp;
+        timing_->publish(it->second);
+      }
+      if (visit.verdict != "PICKING") {confirmed_.erase(it);}
+    }
     const auto & visit = msg.visits.back();
     if (visit.camera != "WAITING") {return;}
     reaches_.observe(visit.visit_id, visit.options.size() == 1 ?
@@ -187,12 +205,30 @@ private:
         out.box_confidence = static_cast<float>(check.nearest->box.confidence);
         out.box_distance = static_cast<float>(check.nearest->distance);
       }
+      if (check.confirmed) {
+        PickTiming timing;
+        timing.header.frame_id = "shelf";
+        timing.visit_id = check.id;
+        timing.cell = out.cell;
+        timing.hand_seen = to_stamp(check.hand_seen_at);
+        timing.curtain = to_stamp(check.started_at);
+        timing.confirmed = out.header.stamp;
+        confirmed_[check.id] = timing;
+        if (confirmed_.size() > 20) {confirmed_.erase(confirmed_.begin());}
+      }
       checks_->publish(out);
       RCLCPP_INFO(get_logger(), "Reach %u, %s: %s", out.visit_id, out.cell.c_str(),
         out.confirmed ? "camera confirmed" : out.reason.c_str());
     }
   }
 
+  static builtin_interfaces::msg::Time to_stamp(double seconds)
+  {
+    return rclcpp::Time(static_cast<int64_t>(seconds * 1e9), RCL_ROS_TIME);
+  }
+
+  std::map<uint32_t, PickTiming> confirmed_;  // by visit, until the piece is counted
+  rclcpp::Publisher<PickTiming>::SharedPtr timing_;
   pick_fusion::Config config_;
   pick_fusion::FusionCore core_;
   pick_fusion::ReachMonitor reaches_;

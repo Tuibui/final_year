@@ -46,6 +46,10 @@ public sealed class MonitorOptions
     /// <summary>hand_detect/msg/Inspection from deepstream_node; empty hides the camera status.</summary>
     public string CameraTopic { get; set; } = "/deepstream/detections";
     public string LatencyResetTopic { get; set; } = "/latency/reset";
+    /// <summary>pick_fusion/msg/PickTiming from fusion_node; empty disables the TIMING page.</summary>
+    public string TimingTopic { get; set; } = "/fusion/pick_timing";
+    /// <summary>Where the TIMING page saves its CSV files.</summary>
+    public string LogDirectory { get; set; } = "";
     public AxisOptions X { get; set; } = new() { Reverse = true };
     public AxisOptions Y { get; set; } = new()
         { Name = "GL-V", Port = "IO-Link", Topic = "/gl_v/status", BeamCount = 40, ShowOssd = true };
@@ -78,6 +82,7 @@ public sealed class MonitorOptions
     {
         string path = Path.Combine(AppContext.BaseDirectory, "monitor.json");
         string? endpoint = null;
+        string? log = null;
         bool demo = false, both = false;
         for (int i = 0; i < args.Length; i++)
         {
@@ -85,6 +90,7 @@ public sealed class MonitorOptions
             {
                 case "--config" when i + 1 < args.Length: path = args[++i]; break;
                 case "--endpoint" when i + 1 < args.Length: endpoint = args[++i]; break;
+                case "--log-dir" when i + 1 < args.Length: log = args[++i]; break;
                 case "--demo": demo = true; break;
                 case "--demo-both": demo = both = true; break;
                 default: throw new ArgumentException($"Unknown or incomplete argument: {args[i]}");
@@ -94,6 +100,9 @@ public sealed class MonitorOptions
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
             ?? throw new ArgumentException("Empty monitor configuration.");
         if (endpoint != null) options.Endpoint = endpoint;
+        if (log != null) options.LogDirectory = log;
+        if (options.LogDirectory.Length == 0)
+            options.LogDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "pick_timing");
         // Synthetic data requires a command-line flag, never a connection failure or config value.
         options.Demo = demo;
         options.DemoBoth = both;

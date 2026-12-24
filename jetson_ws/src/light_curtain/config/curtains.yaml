@@ -46,7 +46,7 @@ shelf_mapper:
     camera_timeout_s: 4.0
     stale_timeout_s: 1.5
     # cell:quantity/pieces per reach. Large parts use 1 per reach. Small parts are
-    # taken together. These ten sets are the earlier random test sets, not real parts.
+    # taken together. Sets 1-10 are the earlier random test sets, not real parts.
     pick_sets:
       - "R1C3:1/1, R2C4:4/4, R4C4:4/1, R5C4:3/3"
       - "R1C1:4/4, R2C1:1/1, R2C2:4/1, R3C4:4/1, R5C1:1/1"
@@ -58,3 +58,5 @@ shelf_mapper:
       - "R1C1:5/5, R1C3:2/1, R3C1:1/1"
       - "R2C2:1/1, R3C3:2/2, R5C1:2/1"
       - "R1C4:1/1, R2C3:3/1, R2C4:2/2, R3C3:2/2"
+      # Set 11: every cell, five reaches each (100 reaches), for testing.
+      - "R1C1:5/1, R1C2:5/1, R1C3:5/1, R1C4:5/1, R2C1:5/1, R2C2:5/1, R2C3:5/1, R2C4:5/1, R3C1:5/1, R3C2:5/1, R3C3:5/1, R3C4:5/1, R4C1:5/1, R4C2:5/1, R4C3:5/1, R4C4:5/1, R5C1:5/1, R5C2:5/1, R5C3:5/1, R5C4:5/1"

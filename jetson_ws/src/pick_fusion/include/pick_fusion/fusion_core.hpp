@@ -3,7 +3,9 @@
 // Three methods judge the same evidence, so one set of trials compares them all:
 //   curtain_only  the light curtains report the requested cell
 //   and_rule      and the camera sees a hand at about the same time
-//   and_position  and that hand is inside the zone of the requested cell in the image (proposed)
+//   and_position  and that hand is inside the zone of the requested cell in the image,
+//                 from first to last sight for at least min_visible_s, and it did not
+//                 just stay still in front of the shelf (proposed)
 //
 // Only evidence from after the request counts. Otherwise the end of the previous
 // reach could confirm the next request for the same cell.
@@ -37,6 +39,16 @@ struct Config
   int rows{5}, cols{4};
   std::vector<Zone> zones;         // rows x cols, row by row
   double min_confidence{0.5};
+  // An object mistaken for a hand shows up only briefly. A real hand is seen going in
+  // and again coming out, often with a gap while the shelf hides it. So the time from
+  // the first to the last sight in the zone is measured, not consecutive images.
+  double min_visible_s{0.3};       // 0: one image is enough
+  double support_confidence{0.4};  // images this good extend that time; one must reach min_confidence
+  // Seen from above, a hand held in front of one row covers the zone of the row below. If
+  // something else then blocks the beams, that hand was there before and stays afterwards.
+  // A hand that is seen this long before and after the reach without moving does not count.
+  double still_lead_s{0.4};        // 0: do not check
+  double still_travel{0.1};        // less movement than this is "still", fraction of image width
   double match_window_s{0.25};     // curtain and camera times may differ by this
   double zone_margin{0.01};        // hand box centre may be this far outside the zone
   double reach_grace_s{0.8};       // late camera results after the hand has left
@@ -59,6 +71,29 @@ struct CameraSample
   double time{0};               // when the image was taken
   std::vector<HandBox> hands;
 };
+
+// The sights of a hand inside one cell zone.
+struct Sighting
+{
+  bool still{false};  // a hand was left out because it did not move with the reach
+  std::optional<double> first, last;
+  double best{0};
+  double x{0}, y{0};  // where it was first
+  void add(double time, const HandBox & box);
+  bool enough(const Config & config) const;
+};
+
+// Sights in the zone during a reach. "end" is empty while the reach lasts. A hand that
+// may still turn out not to move with the reach is left out until that is known.
+Sighting sights_in_zone(
+  const std::deque<CameraSample> & images, const Zone & zone, double start,
+  const std::optional<double> & end, const Config & config);
+
+// When the hand at x, y at this time came into view: it is followed back from image to image,
+// not before "earliest". Another hand in the image is not mistaken for it.
+double first_seen(
+  const std::deque<CameraSample> & images, double time, double x, double y, double earliest,
+  double min_confidence);
 
 enum class State {Waiting, Confirmed, Withheld};
 enum Method : size_t {CurtainOnly, AndRule, AndPosition, kMethods};
@@ -110,6 +145,7 @@ private:
   std::deque<double> hits_;            // times the curtains saw the target cell
   std::deque<CameraSample> images_;    // since the request
   bool started_{false}, multiple_{false}, image_during_hit_{false}, hand_during_hit_{false};
+  bool brief_{false}, still_{false};  // why a hand in the zone was not enough
   std::optional<Cell> wrong_;
   std::optional<double> left_at_;
   uint32_t next_id_{1};
@@ -122,6 +158,7 @@ struct ReachCheck
   bool hand_seen{false}, confirmed{false};
   std::string reason;
   std::optional<Evidence> nearest;
+  double hand_seen_at{0}, started_at{0};  // only when confirmed
 };
 
 // The and_position rule for free picking from a list: the curtains say which cell a
@@ -143,11 +180,13 @@ private:
     double start{0};
     std::optional<double> end;
     std::optional<Cell> cell;
+    double after{0};  // end of the reach before
   };
   ReachCheck check(const Reach & reach) const;
   Config config_;
   std::vector<Reach> open_;
   std::deque<uint32_t> answered_;
+  double last_end_{0};  // the hand is not followed back into the previous reach
   std::deque<CameraSample> images_;
 };
 }  // namespace pick_fusion
